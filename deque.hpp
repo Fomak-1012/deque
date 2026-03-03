@@ -74,7 +74,9 @@ private:
 
   void split_block(Block *block) {
     size_t half = (block->size + 1) >> 1;
-    Block *new_block = new Block(fit_size);
+    size_t new_cap = block->size - half;
+    if (new_cap < fit_size) new_cap = fit_size;
+    Block *new_block = new Block(new_cap);
 
     new_block->next = block->next;
     new_block->prev = block;
@@ -128,6 +130,7 @@ private:
 public:
   class const_iterator;
   class iterator {
+    friend class deque;
   private:
     /**
      * add data members.
@@ -170,37 +173,38 @@ public:
       if (container != rhs.container)
         throw invalid_iterator();
       if (*this == rhs) return 0;
-      int dist = 0;
-      iterator tmp = rhs;
-
-      if (tmp == *this) return 0;
-
-      if (tmp.block == block) {
+      
+      // 同一块内
+      if (rhs.block == block) {
         return static_cast<int>(index) - static_cast<int>(rhs.index);
       }
-
-      // 向后扫描
+      
+      // 计算总距离：从 rhs 到 *this
+      int dist = 0;
+      
+      // 从 rhs 开始向后找
+      iterator tmp = rhs;
       while (tmp.block != container->tail) {
-        if (tmp.block == block)
+        if (tmp.block == block) {
           return dist + static_cast<int>(index) - static_cast<int>(tmp.index);
-
+        }
         dist += tmp.block->size - tmp.index;
         tmp.block = tmp.block->next;
         tmp.index = 0;
       }
-
-      // 向前扫描
+      
+      // 如果向后没找到，说明 *this 在 rhs 前面，计算负数
       dist = 0;
-      tmp = rhs;
-      while (tmp.block != container->head) {
-        if (tmp.block == block)
-          return dist + static_cast<int>(index) - static_cast<int>(tmp.index);
-
-        tmp.block = tmp.block->prev;
-        dist -= tmp.block->size;
+      tmp = *this;
+      while (tmp.block != container->tail) {
+        if (tmp.block == rhs.block) {
+          return -(dist + static_cast<int>(rhs.index) - static_cast<int>(tmp.index));
+        }
+        dist += tmp.block->size - tmp.index;
+        tmp.block = tmp.block->next;
         tmp.index = 0;
       }
-
+      
       throw invalid_iterator();
     }
     iterator &operator+=(const int &n) {
@@ -347,6 +351,7 @@ public:
      * you can copy them, but with care!
      * and it should be able to be constructed from an iterator.
      */
+      friend class deque;
     private:
     Block* block;
     size_t index;
@@ -385,33 +390,33 @@ public:
         throw invalid_iterator();
       if (*this == rhs) return 0;
 
+      // 同一块内
+      if (rhs.block == block) {
+        return static_cast<int>(index) - static_cast<int>(rhs.index);
+      }
+
+      // 从 rhs 开始向后找
       int dist = 0;
       const_iterator tmp = rhs;
-
-      if (tmp.block == block)
-        return static_cast<int>(index) -
-              static_cast<int>(tmp.index);
-
-      /* 向后扫描 */
       while (tmp.block != container->tail) {
-        if (tmp.block == block)
-          return dist + static_cast<int>(index) -
-                static_cast<int>(tmp.index);
-
+        if (tmp.block == block) {
+          return dist + static_cast<int>(index) - static_cast<int>(tmp.index);
+        }
         dist += tmp.block->size - tmp.index;
         tmp.block = tmp.block->next;
         tmp.index = 0;
       }
 
-      /* 向前扫描 */
+      // 如果向后没找到，说明 *this 在 rhs 前面，计算负数
       dist = 0;
-      tmp = rhs;
-      while (tmp.block != container->head) {
-        tmp.block = tmp.block->prev;
-        if (tmp.block == block)
-          return dist - static_cast<int>(tmp.block->size - index);
-
-        dist -= tmp.block->size;
+      tmp = *this;
+      while (tmp.block != container->tail) {
+        if (tmp.block == rhs.block) {
+          return -(dist + static_cast<int>(rhs.index) - static_cast<int>(tmp.index));
+        }
+        dist += tmp.block->size - tmp.index;
+        tmp.block = tmp.block->next;
+        tmp.index = 0;
       }
 
       throw invalid_iterator();
@@ -559,6 +564,24 @@ public:
     tail = new Block();
     head->next = tail;
     tail->prev = head;
+    total_size = 0;
+    fit_size = other.fit_size;
+
+    Block* cur = other.head->next;
+    while (cur != other.tail) {
+      Block* nb = new Block(cur->capacity);
+      for (size_t i = 0; i < cur->size; ++i) {
+        nb->push_back(cur->get(i));
+      }
+
+      nb->prev = tail->prev;
+      nb->next = tail;
+      tail->prev->next = nb;
+      tail->prev = nb;
+
+      total_size += cur->size;
+      cur = cur->next;
+    }
   }
 
   /**
@@ -573,49 +596,135 @@ public:
   /**
    * assignment operator.
    */
-  deque &operator=(const deque &other) {}
+  deque &operator=(const deque &other) {
+    if (this == &other) return *this;
+
+    deque tmp(other);
+
+    std::swap(head, tmp.head);
+    std::swap(tail, tmp.tail);
+    std::swap(total_size, tmp.total_size);
+    std::swap(fit_size, tmp.fit_size);
+
+    return *this;
+  }
 
   /**
    * access a specified element with bound checking.
    * throw index_out_of_bound if out of bound.
    */
-  T &at(const size_t &pos) {}
-  const T &at(const size_t &pos) const {}
-  T &operator[](const size_t &pos) {}
-  const T &operator[](const size_t &pos) const {}
+  T &at(const size_t &pos) {
+    if (pos >= total_size)
+      throw index_out_of_bound();
+
+    size_t cur_index = pos;
+    Block* cur = head->next;
+
+    while (cur != tail) {
+      if (cur_index < cur->size)
+        return cur->get(cur_index);
+      cur_index -= cur->size;
+      cur = cur->next;
+    }
+    throw index_out_of_bound();
+  }
+  const T &at(const size_t &pos) const {
+    if (pos >= total_size)
+      throw index_out_of_bound();
+
+    size_t cur_index = pos;
+    Block* cur = head->next;
+
+    while (cur != tail) {
+      if (cur_index < cur->size)
+        return cur->get(cur_index);
+      cur_index -= cur->size;
+      cur = cur->next;
+    }
+    throw index_out_of_bound();
+  }
+  T &operator[](const size_t &pos) {
+    size_t cur_index = pos;
+    Block* cur = head->next;
+
+    while (cur != tail) {
+      if (cur_index < cur->size)
+        return cur->get(cur_index);
+      cur_index -= cur->size;
+      cur = cur->next;
+    }
+    throw index_out_of_bound();
+  }
+  const T &operator[](const size_t &pos) const {
+    size_t cur_index = pos;
+    Block* cur = head->next;
+
+    while (cur != tail) {
+      if (cur_index < cur->size)
+        return cur->get(cur_index);
+      cur_index -= cur->size;
+      cur = cur->next;
+    }
+    throw index_out_of_bound();
+  }
 
   /**
    * access the first element.
    * throw container_is_empty when the container is empty.
    */
-  const T &front() const {}
+  const T &front() const {
+    if (total_size == 0)
+      throw container_is_empty();
+    return head->next->get(0);
+  }
   /**
    * access the last element.
    * throw container_is_empty when the container is empty.
    */
-  const T &back() const {}
+  const T &back() const {
+    if (total_size == 0)
+      throw container_is_empty();
+    Block* last = tail->prev;
+    return last->get(last->size - 1);
+  }
 
   /**
    * return an iterator to the beginning.
    */
-  iterator begin() {}
-  const_iterator cbegin() const {}
+  iterator begin() {
+    if (head->next == tail)
+      return end();
+    return iterator(head->next, 0, this);
+  }
+  const_iterator cbegin() const {
+    if (head->next == tail)
+      return cend();
+    return const_iterator(head->next, 0, this);
+  }
 
   /**
    * return an iterator to the end.
    */
-  iterator end() {}
-  const_iterator cend() const {}
+  iterator end() {
+    return iterator(tail, 0, this);
+  }
+  const_iterator cend() const {
+    return const_iterator(tail, 0, this);
+  }
 
   /**
    * check whether the container is empty.
    */
-  bool empty() const {}
+  bool empty() const {
+    return total_size == 0;
+  }
 
   /**
    * return the number of elements.
    */
-  size_t size() const {}
+  size_t size() const {
+    return total_size;
+  }
 
   /**
    * clear all contents.
@@ -630,6 +739,7 @@ public:
     head->next = tail;
     tail->prev = head;
     total_size = 0;
+    fit_size = 8;
   }
 
   /**
@@ -637,7 +747,55 @@ public:
    * return an iterator pointing to the inserted value.
    * throw if the iterator is invalid or it points to a wrong place.
    */
-  iterator insert(iterator pos, const T &value) {}
+  iterator insert(iterator pos, const T &value) {
+    /*
+    1.检查 iterator 合法
+    2.若 pos == end() → push_back
+    3.在块内移动元素腾位置
+    4.构造
+    5.total_size++
+    6.maintain() 
+    */
+    if (pos.container != this)
+      throw invalid_iterator();
+
+    if (pos.block == tail) {
+      push_back(value);
+      return iterator(tail->prev, tail->prev->size - 1, this);
+    }
+
+    Block* b = pos.block;
+    size_t idx = pos.index;
+
+    if (b->size == b->capacity) {
+        size_t half = (b->size + 1) >> 1;
+        split_block(b);
+
+        if (idx >= half) {
+            b = b->next;
+            idx -= half;
+        }
+
+        pos.block = b;
+        pos.index = idx;
+    }
+
+    // 块内右移
+    for (size_t i = b->size; i > idx; --i) {
+      size_t from = (b->front + i - 1) % b->capacity;
+      size_t to   = (b->front + i) % b->capacity;
+      new (b->data + to) T(b->data[from]);
+      (b->data + from)->~T();
+    }
+
+    size_t real = (b->front + idx) % b->capacity;
+    new (b->data + real) T(value);
+
+    ++b->size;
+    ++total_size;
+
+    return iterator(b, idx, this);
+  }
 
   /**
    * remove the element at pos.
@@ -645,29 +803,133 @@ public:
    * the last element, return end(). throw if the container is empty,
    * the iterator is invalid, or it points to a wrong place.
    */
-  iterator erase(iterator pos) {}
+  iterator erase(iterator pos) {
+    /*
+    1.检查合法
+    2.记录返回位置
+    3.析构当前元素
+    4.块内左移
+    5.total_size--
+    6.若块空删除
+    */
+    if (total_size == 0)
+      throw container_is_empty();
+    if (pos.container != this || pos.block == tail)
+      throw invalid_iterator();
+
+    Block* b = pos.block;
+    size_t idx = pos.index;
+
+    size_t real = (b->front + idx) % b->capacity;
+    (b->data + real)->~T();
+
+    // 左移
+    for (size_t i = idx; i + 1 < b->size; ++i) {
+      size_t from = (b->front + i + 1) % b->capacity;
+      size_t to   = (b->front + i) % b->capacity;
+      new (b->data + to) T(b->data[from]);
+      (b->data + from)->~T();
+    }
+
+    --b->size;
+    --total_size;
+
+    // 构造返回迭代器
+    iterator ret;
+    if (idx < b->size) {
+      // 如果删除的不是块中最后一个元素，返回当前索引
+      ret = iterator(b, idx, this);
+    } else {
+      // 否则返回下一个块
+      if (b->size == 0) {
+        // 如果当前块变空了，返回下一个块
+        ret = iterator(b->next, 0, this);
+      } else {
+        // 否则返回当前块的下一个位置（已经不存在）
+        ret = iterator(b->next, 0, this);
+      }
+    }
+
+    if (b->size == 0) {
+      b->prev->next = b->next;
+      b->next->prev = b->prev;
+      delete b;
+    }
+
+    return ret;
+  }
 
   /**
    * add an element to the end.
    */
-  void push_back(const T &value) {}
+  void push_back(const T &value) {
+    if (tail->prev == head || tail->prev->size == tail->prev->capacity) {
+      fit_size = clac_size();
+      Block* nb = new Block(fit_size);
+      nb->prev = tail->prev;
+      nb->next = tail;
+      tail->prev->next = nb;
+      tail->prev = nb;
+    }
+
+    tail->prev->push_back(value);
+    ++total_size;
+  }
 
   /**
    * remove the last element.
    * throw when the container is empty.
    */
-  void pop_back() {}
+  void pop_back() {
+    if (total_size == 0)
+      throw container_is_empty();
+
+    Block* last = tail->prev;
+    last->pop_back();
+    --total_size;
+
+    if (last->size == 0) {
+      last->prev->next = tail;
+      tail->prev = last->prev;
+      delete last;
+    }
+  }
 
   /**
    * insert an element to the beginning.
    */
-  void push_front(const T &value) {}
+  void push_front(const T &value) {
+    if (head->next == tail || head->next->size == head->next->capacity) {
+      fit_size = clac_size();
+      Block* nb = new Block(fit_size);
+      nb->next = head->next;
+      nb->prev = head;
+      head->next->prev = nb;
+      head->next = nb;
+    }
+
+    head->next->push_front(value);
+    ++total_size;
+  }
 
   /**
    * remove the first element.
    * throw when the container is empty.
    */
-  void pop_front() {}
+  void pop_front() {
+    if (total_size == 0)
+      throw container_is_empty();
+
+    Block* first = head->next;
+    first->pop_front();
+    --total_size;
+
+    if (first->size == 0) {
+      head->next = first->next;
+      first->next->prev = head;
+      delete first;
+    }
+  }
 };
 
 } // namespace sjtu
